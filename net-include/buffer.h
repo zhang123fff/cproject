@@ -56,7 +56,7 @@ namespace ne{
 
             size_t get_bytes_remaining()const;
 
-            static constexpr uint16_t get_head_size();
+            static constexpr uint16_t get_head_size(){ return HEAD_SIZE; }
 
             static uint16_t static_get_netinfo_pack_size(const void* mem);
             

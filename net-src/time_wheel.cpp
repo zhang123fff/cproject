@@ -16,6 +16,11 @@ namespace ne{
 
     }
 
+    // 析构函数：头文件声明，此处定义（slots/task_pos自动释放）
+    time_wheel::~time_wheel(){
+
+    }
+
     //会++cur_idx，获取全局唯一的id
     size_t time_wheel::get_sole_id(){
         return ++cur_idx;
@@ -42,8 +47,15 @@ namespace ne{
         next_time_pos();
         if(slots[time_pos].empty()) return;
         call_back tmp;
-        for (auto &i : slots[time_pos]){
-            tmp = std::move(i.overtiming);
+        //先摘节点和task_pos条目，再执行回调：
+        //回调里若delete_task/update_task本任务，因id已不存在会安全返回，
+        //也不会擦除正在遍历的节点
+        while(!slots[time_pos].empty()){
+            auto it = slots[time_pos].begin();
+            tmp = std::move(it->overtiming);
+            size_t id = it->id;
+            task_pos.erase(id);
+            slots[time_pos].erase(it);
             try{
                 if(tmp) tmp();
             }
@@ -51,23 +63,22 @@ namespace ne{
                 // 输出错误信息
 
             }
-            task_pos.erase(i.id);
-            continue;
         }
-
-        slots[time_pos].clear();
     }
 
-    bool time_wheel::add_task(const call_back& op){
+    bool time_wheel::add_task(const call_back& op, size_t& id){
         size_t tmp = get_sole_id();
         size_t idx = get_reset_list_pos();
+        size_t old_size = slots[idx].size();
         try{
             slots[idx].emplace_back(tmp, op);
             task_pos.emplace(tmp, pos(idx, std::prev(slots[idx].end())));
+            id = tmp;
             return true;
         }
         catch(std::exception& ex){
-            if(task_pos.find(tmp) == task_pos.end()) slots[idx].pop_back();
+            //元素真的加进去了才回滚，否则会误删别人的任务
+            if(slots[idx].size() > old_size) slots[idx].pop_back();
             //输出错误信息
             return false;
         }

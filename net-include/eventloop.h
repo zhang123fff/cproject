@@ -17,7 +17,9 @@
 #include"tool/container/container.h"
 #include"epoll.h"
 #include<atomic>
-
+#include"tool/global_lock_queue.hpp"
+#include<sys/syscall.h>
+#include<unistd.h>
 
 namespace ne{
     class channel;
@@ -39,34 +41,39 @@ namespace ne{
             static constexpr size_t DEFAULT_SEC_NUM = 120;
         public:
             using call_back = std::function<void()>;
-            enum class init_state{prepared_all, prepared_epoll, prepared_all_and_init};
+            enum class init_state{start_all_svc, start_event_svc, start_async_svc, start_timeout_svc};
 
         private:
             const size_t s_num = DEFAULT_SEC_NUM;
             size_t epoll_wait_size = DEFUALT_WAIT_SIZE;
             int epoll_wait_time = DEFUALT_WAIT_TIME;
             std::atomic<bool> looping = false;
+            //loop线程的pid，未运行loop时为-1
+            std::atomic<pid_t> loop_thread_pid{-1};
             epoll ep;
             std::map<int, channel*> map;
+            std::unique_ptr<con::global_lock_queue<call_back>> con_;
+            std::atomic<pid_t> loop_thread = -1;
 
             //一定要指向有效空间，可选择fd是否有效
             std::unique_ptr<waker> wa_;
             std::unique_ptr<time_wheel_timer> tim_;
 
+            //服务标志位
+            std::atomic<bool> timeout_service_running;
+            std::atomic<bool> event_service_running;
+            std::atomic<bool> async_service_running;
+
         private:
             //tim_有没有效果不影响加入op并且获取唯一的id
             bool add_task_to_time_wheel_timer(const call_back& op, size_t& id);
 
-        public:
+            //合法化->初始化->加入epoll
             //初始化
             bool init_waker();
 
             bool init_time_wheel_timer();
-
-            bool is_waker_valid()const;
-
-            bool is_time_wheel_timer_valid()const;
-
+            
             //合法化
             bool legalize_waker();
 
@@ -77,15 +84,55 @@ namespace ne{
 
             int add_time_wheel_timer_channel();
 
+            bool legalize_con(std::unique_ptr<con::global_lock_queue<call_back>>&& con);
+
+            bool init_con();
+
             //bool time_wheel_timer_initialize();
 
             //bool waker_initialize();
 
             void waker_uppercb_handle();
 
+            void time_wheel_timer_uppercb_handle();
+
             bool add_waker();///
 
+            bool is_waker_valid()const;
+
+            bool is_time_wheel_timer_valid()const;
+
+            bool is_con_valid()const;
+
+            int add_epoll();
+
+            bool init_epoll();
+
+            bool legalize_epoll();
+
+        public:
+            bool start_async_info_delivery_service(std::unique_ptr<con::global_lock_queue<call_back>>&& con);
+
+            bool start_connection_timeout_service();
+
+            bool start_event_handle_service();
+
+            bool is_async_info_delivery_service_running()const;
+
+            bool is_connection_timeout_service_running()const;
+
+            bool is_event_handle_service_running()const;
+
             bool loop();
+
+            //当前线程是否是loop线程
+            bool is_in_loop()const;
+
+            //获取loop线程的pid（未运行loop时返回-1）
+            pid_t get_loop_thread()const;
+
+            //把任务放入异步队列并唤醒loop（任意线程可调用）
+            bool enqueue(const call_back& op);
 
             int remove_channel(int fd);
 
@@ -107,18 +154,17 @@ namespace ne{
 
             int get_epoll_wait_time()const;
 
+            //epoll的valid
             bool is_valid()const;
 
-            bool legalize_epoll();
-
         public:
-            eventloop(epoll&& ep);
+            //eventloop(epoll&& ep);
 
             eventloop();
 
-            eventloop(bool run);
+            //eventloop(bool run);
 
-            eventloop(init_state pre);
+            eventloop(init_state sta);
 
             ~eventloop();
 

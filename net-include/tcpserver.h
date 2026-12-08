@@ -12,6 +12,7 @@
 #include<memory>
 #include<functional>
 #include<map>
+#include<mutex>
 #include"socket.h"
 #include"channel.h"
 #include"buffer.h"
@@ -28,19 +29,23 @@ namespace ne{
             static constexpr size_t DEFAULT_THREAD_SIZE = 16;
             static constexpr sa_family_t FA_ = AF_INET;
             static constexpr in_port_t DEFAULT_PORT_NUM = 8080;
+            static constexpr int LISTEN_BACKLOG = 128;
         public:
             enum class server_state{init_state, unknown_state, rescource_state, running_state};
 
         private:
             std::atomic<server_state> state;
             size_t thread_num;
+            const addr ad_;          //监听地址（ip+port+family+proto）
             std::unique_ptr<acceptor> acc_;
-            std::unique_ptr<eventloop> lo_;
+            std::mutex conn_mtx_;    //保护cons_
             std::map<int, std::shared_ptr<tcpconnection>> cons_;
-            std::map<std::thread::id, std::shared_ptr<eventloop>> loops;
+            //0号是主loop（acceptor），1..thread_num是子loop
+            std::map<int, std::shared_ptr<eventloop>> loops;
             tool::threadpool po_;
-            //必须要有的function，不会判断是否为空
-            call_back newconnection;
+            //上层(main)传下来的function（必须设置，本层handle直接调用不判空）
+            call_back closing;
+            call_back error;
 
             //上层传递协议，处理pack,必须要有的function
             pack_protocol pack_handling;
@@ -56,14 +61,13 @@ namespace ne{
 
             static bool call_back_copy(call_back& func1, const call_back& func2);
 
-            void set_default_newconnection();
+            //本层handle：新连接默认接线（创建tcpconnection、下传回调、加入cons_）
+            bool newconnection_handle(socket* sock, channel* ch);
 
-            void default_newconnection();
+            //连接关闭/出错：清理cons_后调用上层closing/error
+            void closing_handle(int fd);
 
-            //不包括pack_handling，pack_handle_error
-            //bool is_lacked_resource();
-
-            //bool assgin_newconnection_to_eventloop();
+            void error_handle(int fd);
 
         public:
 
@@ -71,7 +75,17 @@ namespace ne{
 
             bool set_pack_handle_error(const call_back& op);
 
+            bool set_closing(const call_back& op);
+
+            bool set_error(const call_back& op);
+
             bool run();
+
+            //停止loop（只能在running态调用）
+            bool stop();
+
+            //清除所有资源，回到未初始化态
+            bool cleanup();
 
             bool is_init_state()const;
 
@@ -90,6 +104,11 @@ namespace ne{
 
             tcpserver(size_t thread_num, bool running);
 
+            //指定监听地址（ip+port+family+proto）
+            tcpserver(const addr& ad, size_t thread_num, bool running);
+
+            ~tcpserver();
+
             tcpserver(const tcpserver&) = delete;
 
             tcpserver& operator=(const tcpserver&) = delete;
@@ -97,17 +116,6 @@ namespace ne{
             tcpserver(tcpserver&&) = delete;
 
             tcpserver& operator=(tcpserver&&) = delete;
-
-            
-
-
-
-
-
-
-
-
-
 
     };
 }

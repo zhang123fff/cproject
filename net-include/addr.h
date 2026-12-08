@@ -30,15 +30,15 @@ namespace ne{
             //待实现
             static addr get_localhost_addr(sa_family_t fa, int po, const std::string& ip, in_port_t port);
 
-            const std::string& get_ip()const;
+            const std::string& get_ip()const noexcept;
 
-            in_port_t get_ports()const;
+            in_port_t get_ports()const noexcept;
 
-            sa_family_t get_fa_()const;
+            sa_family_t get_fa_()const noexcept;
 
-            int get_po_()const;
+            int get_po_()const noexcept;
 
-            bool get_sockaddr(sockaddr** ad, socklen_t* len)const;
+            bool get_sockaddr(sockaddr** ad, socklen_t* len)const noexcept;
 
             void set_socktype(int socktype);
 

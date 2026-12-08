@@ -33,7 +33,9 @@ namespace ne{
         sock_->close();
         //输出关闭信息
         
-        fprintf(stdout, "监听fd已关闭");
+        fprintf(stdout, "监听fd已关闭\n");
+        //调用上层closing（必须设置，不判空）
+        closing();
         
     }
 
@@ -42,6 +44,8 @@ namespace ne{
         if(sock_->get_socket_error(res) == 0) fprintf(stderr, "socket-error : %d", res);
         else fprintf(stderr, "socket-error获取失败");
 
+        //调用上层error（必须设置，不判空）
+        error();
         closing_handle();
     }
 
@@ -166,38 +170,14 @@ namespace ne{
         return true;
     }
 
-    bool acceptor::set_reading(const call_back &op)
-    {
-        call_back tmp = std::move(reading);
-        if(!call_back_copy(reading, op)){
-            reading = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_reading(reading);
-        if(!res) reading = std::move(tmp);
-        return res;
-    }
-
     bool acceptor::set_closing(const call_back& op){
-        call_back tmp = std::move(closing);
-        if(!call_back_copy(closing, op)){
-            closing = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_closing(closing);
-        if(!res) closing = std::move(tmp);
-        return res; 
+        //只改function成员；channel已在构造函数绑定本层handle
+        return call_back_copy(closing, op);
     }
 
     bool acceptor::set_error(const call_back& op){
-        call_back tmp = std::move(error);
-        if(!call_back_copy(error, op)){
-            error = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_error(error);
-        if(!res) error = std::move(tmp);
-        return res; 
+        //只改function成员；channel已在构造函数绑定本层handle
+        return call_back_copy(error, op);
     }
     
     //       可能会抛出异常(invalid_argument)
@@ -210,6 +190,11 @@ namespace ne{
 
         sock_ = sock;
         ch_ = ch;
+
+        //构造函数一次性绑定本层handle到channel（之后set_*只改function成员）
+        ch_->set_reading([this](){reading_handle();});
+        ch_->set_closing([this](){closing_handle();});
+        ch_->set_error([this](){error_handle();});
 
         /*  废弃部分
         int flag = sock->is_blocking();
@@ -245,6 +230,10 @@ namespace ne{
         ch_ = new channel(sock_->get_fd());
 
         ch_->enable_read_event();
+        //构造函数一次性绑定本层handle到channel
+        ch_->set_reading([this](){reading_handle();});
+        ch_->set_closing([this](){closing_handle();});
+        ch_->set_error([this](){error_handle();});
         
     }
        
@@ -264,7 +253,7 @@ namespace ne{
         if(fd == -1 || sock_->is_valid()) return false;
         sock_->set_fd(fd);
 
-        ch_->channel_init();
+        ch_->init();
         //ch_的event等用户负责改
         ch_->set_fd(fd);
         return true;
@@ -278,7 +267,7 @@ namespace ne{
 
         delete sock_;
         sock_ = sock;
-        ch_->channel_init();
+        ch_->init();
         ch_->set_fd(sock_->get_fd());
         return true;
     }
@@ -295,44 +284,8 @@ namespace ne{
     
     }
 
-    //同步ch_
-    //默认ch_和sock_不是nullptr
-    bool acceptor::set_default_block_reading(){
-        call_back tmp = std::move(reading);
-        reading = [this](){block_reading_handle();};
-        bool res = ch_->set_reading(reading);
-        if(!res) reading = std::move(tmp);
-        return res; 
-    }
-
-    //同步ch_
-    //默认ch_和sock_不是nullptr
-    bool acceptor::set_default_reading(){
-        call_back tmp = std::move(reading);
-        reading = [this](){reading_handle();};
-        bool res = ch_->set_reading(reading);
-        if(!res) reading = std::move(tmp);
-        return res; 
-    }
-
-    //同步ch_
-    //默认ch_和sock_不是nullptr
-    bool acceptor::set_default_closing(){
-        call_back tmp = std::move(closing);
-        closing = [this](){closing_handle();};
-        bool res = ch_->set_closing(closing);
-        if(!res) closing = std::move(tmp);
-        return res; 
-    }
-
-    //同步ch_
-    //默认ch_和sock_不是nullptr
-    bool acceptor::set_default_error(){
-        call_back tmp = std::move(error);
-        error = [this](){error_handle();};
-        bool res = ch_->set_error(error);
-        if(!res) error = std::move(tmp);
-        return res; 
+    int acceptor::listen(int max){
+        return sock_->listen(max);
     }
 
     int acceptor::enable_listen_socket_ET(){

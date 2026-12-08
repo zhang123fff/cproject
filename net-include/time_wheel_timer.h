@@ -34,6 +34,12 @@ namespace ne{
             time_wheel tw_;
             timer tim_;
 
+            //上层传下来的function，本层handle内部调用（可为空，调用前判空）
+            call_back uppercb;
+
+            //本层handle：tick时间轮后调用上层uppercb
+            void overtiming_handle();
+
         public:
             size_t get_cur_idx()const;
 
@@ -49,7 +55,7 @@ namespace ne{
 
             int start();
 
-            bool add_task(const call_back& op);
+            bool add_task(const call_back& op, size_t& id);
 
             bool delete_task(size_t id);
 
@@ -60,13 +66,7 @@ namespace ne{
 
             int disable_timerfd_read();
 
-            bool set_default_overtiming();
-
             bool set_uppercb(const call_back& op);
-
-            bool set_default_uppercb();
-
-            bool set_overtiming(const call_back& op);
         
         public:
             time_wheel_timer(size_t s_num);

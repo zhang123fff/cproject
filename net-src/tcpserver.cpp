@@ -7,70 +7,75 @@ namespace ne{
 
             size_t thread_num;
             std::unique_ptr<acceptor> acc_;
-            std::unique_ptr<acceptor> lo_;
             std::map<int, std::shared_ptr<tcpconnection>> cons_;
+            std::map<int, std::shared_ptr<eventloop>> loops;   //0=主loop(acceptor)
             tool::threadpool po_;
-            //必须要有的function，不会判断是否为空
-            call_back newconnection;
-
-            //上层传递协议，处理pack,必须要有的function
-            pack_protocol pack_handling;
-
-            //可有可无function
-            //不能抛异常
-            call_back pack_handle_error;
-
 
             tcpserver的状态------初始态-->资源态-->运行态,必须按照顺序变化
-            处于初始态和资源态之间的是未知态
     */
 
 
     //处于初始态
     tcpserver::tcpserver()
-        : thread_num(DEFAULT_THREAD_SIZE),
-        po_(DEFAULT_THREAD_SIZE),
-        state(server_state::init_state){
+        : tcpserver(addr("localhost", DEFAULT_PORT_NUM, FA_, SOCK_STREAM), DEFAULT_THREAD_SIZE, false){
 
     }
 
-    //成功则处于运行态
+    //成功则处于运行态（默认监听地址）
     tcpserver::tcpserver(size_t thread_num, bool running)
+        : tcpserver(addr("localhost", DEFAULT_PORT_NUM, FA_, SOCK_STREAM), thread_num, running){
+
+    }
+
+    //指定监听地址（ip+port+family+proto）
+    //成功则处于运行态
+    tcpserver::tcpserver(const addr& ad, size_t thread_num, bool running)
         : thread_num(thread_num),
-        po_(thread_num),
+        ad_(ad),
+        po_(thread_num + 1),   //thread_num个子loop + 1个acceptor loop
         state(server_state::init_state){
         
         if(!running) return;
-        if(!run()) throw std::runtime_error("tcpserver::tcpserver(size_t thread_num, bool running) : run()失败");
+        if(!run()) throw std::runtime_error("tcpserver::tcpserver(const addr& ad, size_t thread_num, bool running) : run()失败");
 
     }
 
-    //获取acceptor对象，eventloop对象，线程资源等等
-    //完全失败或者处于unknown_state返回false
-    //当前已经处于资源态或者运行态返回true
-    //完全成功返回true
+    //析构：若还在运行先stop，再cleanup
+    tcpserver::~tcpserver(){
+        if(is_running_state()) stop();
+        cleanup();
+    }
+
+    //获取资源：eventloop对象、acceptor、监听socket（只bind，不listen、不加入loop）
     bool tcpserver::create_all_resource(){
         if(is_unknown_state()) return false;
         if(!is_init_state()) return true;
 
-        if(!po_.start()) return false;
-
         socket* tmp = nullptr;
         try{
-            lo_ = std::make_unique<eventloop>();
-            tmp = new socket(FA_, SOCK_STREAM, "localhost", DEFAULT_PORT_NUM);
+            //0号是主loop（acceptor），1..thread_num是子loop
+            for(size_t i = 0; i <= thread_num; ++i){
+                loops[i] = std::make_shared<eventloop>(eventloop::init_state::start_event_svc);
+            }
+            tmp = new socket(ad_);   //按构造时指定的地址bind
             acc_ = std::make_unique<acceptor>(tmp);
-           
+            tmp = nullptr;   //socket所有权已转交acceptor，避免catch里二次释放
+            //接入newconnection链：acceptor的reading_handle会调用本层handle
+            acc_->set_newconnection([this](socket* s, channel* c){
+                return newconnection_handle(s, c);
+            });
+            //closing/error从tcpserver下传到acceptor（必须设置）
+            acc_->set_closing([this](){closing();});
+            acc_->set_error([this](){error();});
+            //监听socket必须非阻塞：reading_handle是while(true)收到EAGAIN为止
+            if(acc_->enable_listen_socket_unblock() == -1)
+                throw std::runtime_error("tcpserver::create_all_resource : 监听socket设置非阻塞失败");
         }
         catch(std::exception& ex){
             delete tmp;
-            lo_.reset();
             acc_.reset();
-            po_.end();
-            //之后补上错误信息
-            //........
-            //........
-            //........
+            loops.clear();
+            fprintf(stderr, "tcpserver::create_all_resource : %s\n", ex.what());
             return false;
         }
         
@@ -81,8 +86,6 @@ namespace ne{
     //仅在处于unknown_state或者init_state时有用
     //处于unknown_state补充对应缺少的资源
     //处于init_state时 调用create_all_resource()
-    //返回true代表变成resource_state
-    //返回false，表示有操作失败，不会回滚，state不会变
     bool tcpserver::create_lacked_resource(){
         if(is_init_state()) return create_all_resource();
         else if(!is_unknown_state()) return true;
@@ -90,25 +93,34 @@ namespace ne{
         //unknow_state处理逻辑
         socket* tmp = nullptr;
         try{
-            if(!lo_)lo_ = std::make_unique<eventloop>();
-            if(!lo_->is_valid()) if(!lo_->legalize_epoll()) return false;
+            if(loops.empty()){
+                for(size_t i = 0; i <= thread_num; ++i){
+                    loops[i] = std::make_shared<eventloop>(eventloop::init_state::start_event_svc);
+                }
+            }
             if(!acc_){
-                tmp = new socket(FA_, SOCK_STREAM, "localhost", DEFAULT_PORT_NUM);
+                tmp = new socket(ad_);
                 acc_ = std::make_unique<acceptor>(tmp);
                 tmp = nullptr;
             }
-            if(!acc_->is_valid()) {
-                tmp = new socket(FA_, SOCK_STREAM, "localhost", DEFAULT_PORT_NUM);
+            if(!acc_->is_valid()){
+                tmp = new socket(ad_);
                 if(!acc_->legalize_socket(tmp)){
                     delete tmp;
                     return false;
                 }
+                tmp = nullptr;
             }
+            acc_->set_newconnection([this](socket* s, channel* c){
+                return newconnection_handle(s, c);
+            });
+            acc_->set_closing([this](){closing();});
+            acc_->set_error([this](){error();});
+            if(acc_->enable_listen_socket_unblock() == -1) return false;
             set_state(server_state::rescource_state);
             return true;
         }
         catch(std::exception& ex){
-            //补上错误信息
             delete tmp;
             return false;
         }
@@ -121,28 +133,80 @@ namespace ne{
         }
         catch(std::exception& ex){
             //错误输出
-            fprintf(stderr, "tcpconnection::call_back_copy : funtion赋值抛出异常\n");
+            fprintf(stderr, "tcpserver::call_back_copy : function赋值抛出异常\n");
             fprintf(stderr, ex.what());
             fprintf(stderr, "\n");
             return false;
         }
     }
 
-    // 先去获取所有资源，再run
-    // 成功loop()或者本来处于运行态返回true
-    // 获取资源失败或者loop()异常就返回false
-    bool tcpserver::run(){      
+    //启动：加入loop + 启动线程池跑loop + 最后listen，成功返回true（不阻塞）
+    bool tcpserver::run(){
         if(is_running_state()) return true;
-        create_all_resource();
-        bool flag = false;
-        if(!is_rescource_state()) return false;
+        if(is_init_state() && !create_all_resource()) return false;
+
+        //监听channel加入主loop（未加入才加）
+        channel* listen_ch = acc_->get_listen_channel();
+        if(!listen_ch->get_loop() && listen_ch->add_to_eventloop(loops[0].get()) == -1){
+            fprintf(stderr, "tcpserver::run : 监听channel加入eventloop失败\n");
+            return false;
+        }
+
+        //启动线程池，并把每个loop作为任务投递
+        if(!po_.start()){
+            fprintf(stderr, "tcpserver::run : 线程池启动失败\n");
+            return false;
+        }
+        for(auto& kv : loops){
+            if(!po_.enqueue([loop = kv.second](){ loop->loop(); })){
+                fprintf(stderr, "tcpserver::run : 投递loop任务失败\n");
+                for(auto& kvv : loops) if(kvv.second) kvv.second->quit();
+                po_.end();
+                return false;
+            }
+        }
+
+        //最后listen，方便失败回滚（重复listen返回EINVAL，视作已监听）
+        if(acc_->listen(LISTEN_BACKLOG) == -1 && errno != EINVAL){
+            fprintf(stderr, "tcpserver::run : listen失败\n");
+            for(auto& kv : loops) if(kv.second) kv.second->quit();
+            po_.end();
+            return false;
+        }
+
         set_state(server_state::running_state);
-        flag = lo_->loop();
-        
-        //可能lo_->loop()会破坏资源态
-        //待完善
+        return true;
+    }
+
+    //停止所有loop并等待线程退出（只能在running态、且只能在主线程调用）
+    bool tcpserver::stop(){
+        if(!is_running_state()) return false;
+        for(auto& kv : loops) if(kv.second) kv.second->quit();
+        po_.end();
         set_state(server_state::rescource_state);
-        return flag;
+        return true;
+    }
+
+    //清除所有资源，回到未初始化态（只能在资源态执行，即stop之后）
+    bool tcpserver::cleanup(){
+        if(!is_rescource_state()) return false;
+
+        //清连接（先把表挪出来，锁外析构）
+        std::map<int, std::shared_ptr<tcpconnection>> tmp;
+        {
+            std::lock_guard<std::mutex> lk(conn_mtx_);
+            tmp.swap(cons_);
+        }
+        tmp.clear();   //~tcpconnection → ~channel → detach loop
+
+        //关监听
+        if(acc_) acc_.reset();
+
+        //销毁所有eventloop
+        loops.clear();
+
+        set_state(server_state::init_state);
+        return true;
     }
 
     bool tcpserver::is_init_state()const{
@@ -174,12 +238,67 @@ namespace ne{
         state.store(sta, std::memory_order_release);
     }
 
-    void tcpserver::set_default_newconnection(){
-        newconnection = [this](){default_newconnection();};
+    //本层handle：新连接默认接线（tcpconnection接管sock/ch所有权）
+    bool tcpserver::newconnection_handle(socket* sock, channel* ch){
+        std::shared_ptr<tcpconnection> con;
+        try{
+            con = std::make_shared<tcpconnection>(sock, ch);
+        }
+        catch(std::exception& ex){
+            //未接管所有权，由acceptor删除sock/ch
+            fprintf(stderr, "tcpserver::newconnection_handle : 创建tcpconnection失败\n");
+            return false;
+        }
+
+        //连接socket必须非阻塞，否则recv_all/send_all会阻塞loop
+        if(con->enable_socket_unblock() == -1)
+            fprintf(stderr, "tcpserver::newconnection_handle : 设置非阻塞失败\n");
+
+        //下传上层回调：closing/error必须设置；pack_handling为数据通路
+        con->set_closing([this, fd = sock->get_fd()](){closing_handle(fd);});
+        con->set_error([this, fd = sock->get_fd()](){error_handle(fd);});
+        con->set_pack_handling(pack_handling);
+        con->set_pack_handle_error(pack_handle_error);
+
+        {
+            std::lock_guard<std::mutex> lk(conn_mtx_);
+            cons_.emplace(sock->get_fd(), con);
+        }
+        //加入主事件循环（主从分发后续再做）
+        if(ch->add_to_eventloop(loops[0].get()) == -1){
+            fprintf(stderr, "tcpserver::newconnection_handle : add_to_eventloop失败\n");
+        }
+        return true;
     }
 
-    void tcpserver::default_newconnection(){
+    //连接关闭：清理cons_后调用上层closing（必须设置，不判空）
+    void tcpserver::closing_handle(int fd){
+        std::shared_ptr<tcpconnection> tmp;
+        {
+            std::lock_guard<std::mutex> lk(conn_mtx_);
+            auto it = cons_.find(fd);
+            if(it != cons_.end()){
+                tmp = it->second;
+                cons_.erase(it);
+            }
+        }
+        //锁外回调；tmp在函数尾析构
+        closing();
+    }
 
+    //连接出错：清理cons_后调用上层error（必须设置，不判空）
+    void tcpserver::error_handle(int fd){
+        std::shared_ptr<tcpconnection> tmp;
+        {
+            std::lock_guard<std::mutex> lk(conn_mtx_);
+            auto it = cons_.find(fd);
+            if(it != cons_.end()){
+                tmp = it->second;
+                cons_.erase(it);
+            }
+        }
+        //锁外回调
+        error();
     }
 
     bool tcpserver::set_pack_handle(const pack_protocol &op){
@@ -205,8 +324,12 @@ namespace ne{
         return true; 
     }
 
+    bool tcpserver::set_closing(const call_back& op){
+        return call_back_copy(closing, op);
+    }
 
-
-
+    bool tcpserver::set_error(const call_back& op){
+        return call_back_copy(error, op);
+    }
 
 }

@@ -74,7 +74,7 @@ namespace ne{
 
             void tick();
 
-            bool add_task(const call_back& op);
+            bool add_task(const call_back& op, size_t& id);
 
             bool delete_task(size_t id);
 

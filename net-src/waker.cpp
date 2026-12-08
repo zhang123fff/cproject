@@ -40,6 +40,8 @@ namespace ne{
         ch_ = std::make_unique<channel>();
         wakeupfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         ch_->set_fd(wakeupfd);
+        //构造函数绑定本层handle（读空eventfd后调用上层uppercb）
+        ch_->set_reading([this](){wakingup_handle();});
         //ch_->enable_read_event();
 
     }
@@ -50,6 +52,8 @@ namespace ne{
 
     waker::waker(bool run){
         ch_ = std::make_unique<channel>();
+        //构造函数绑定本层handle（读空eventfd后调用上层uppercb）
+        ch_->set_reading([this](){wakingup_handle();});
         if(!run){
             wakeupfd = -1;
             return;
@@ -73,38 +77,15 @@ namespace ne{
         return flag;
     }
 
-    //失败完全回滚,包含wakingup的赋值和ch_的同步
-    bool waker::set_default_wakingup(){
-        auto op = [this](){wakingup_handle();};
-
-        if(!ch_->set_reading(op)) return false;
-
-        wakingup = op;
-
-        return true;
-
-    }
-
     bool waker::set_uppercb(const call_back& op){
         return call_back_copy(uppercb, op);
-    }
-
-    //失败完全回滚,包含wakingup的赋值和ch_的同步
-    bool waker::set_wakingup(const call_back& op){
-        call_back tmp = std::move(wakingup);
-        if(!call_back_copy(wakingup, op)){
-            wakingup = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_reading(wakingup);
-        if(!res) wakingup = std::move(tmp);
-        return res; 
     }
 
     void waker::close(){
         ::close(wakeupfd);
         wakeupfd = -1;
-        ch_->channel_init();
+        //只重置fd/event等，保留构造函数绑定的function回调
+        ch_->init();
     }
 
     void waker::set_fd(){
@@ -126,7 +107,7 @@ namespace ne{
         if(is_valid()) return true;
         wakeupfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         if(wakeupfd == -1) return false;
-        
+        ch_->init();
         ch_->set_fd(wakeupfd);
         return true;
     }

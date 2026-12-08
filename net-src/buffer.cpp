@@ -343,10 +343,6 @@ namespace ne{
         buff_ = std::move(buf);
     }
 
-    constexpr uint16_t buffer::get_head_size(){
-        return HEAD_SIZE;
-    }
-
     //不检查越界
     void buffer::bytes_remaining_increase(size_t bytes){
         bytes_remaining += bytes;

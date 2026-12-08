@@ -63,15 +63,15 @@ channel& channel::operator=(channel&& others)noexcept{
             revents_ = 0;
             return;
         }
+        //先把可读数据读完，再处理挂断，避免半关闭时丢数据
+        if(revents_ & EPOLLIN)reading();
+        if(revents_ & EPOLLOUT)writing();
         if(revents_ & (EPOLLHUP | EPOLLRDHUP)){
             closing();
             //归位
             revents_ = 0;
             return;
         }
-        if(revents_ & EPOLLIN)reading();
-        if(revents_ & EPOLLOUT)writing();
-    
 
         //归位
         revents_ = 0;
@@ -191,6 +191,19 @@ channel& channel::operator=(channel&& others)noexcept{
         error = nullptr;
     }
 
+    //初始化fd、event、loop等，但保留已绑定的function回调
+    void channel::init(){
+        fd_ = -1;
+        events_ = 0;
+        revents_ = 0;
+
+        loop = nullptr;
+    }
+
+    std::function<void()> channel::get_closing_call_back(){
+        return closing;
+    }
+
     //ev参数只能包含一个event
     //返回0，代表成功更改或者events_已经被更改
     //返回-1， 代表失败，events_没被更改
@@ -273,4 +286,11 @@ channel& channel::operator=(channel&& others)noexcept{
     }
     */
 
+    size_t channel::get_time_pos()const{
+        return time_pos;
+    }
+
+    void channel::set_time_pos(size_t pos){
+        time_pos = pos;
+    }
 }

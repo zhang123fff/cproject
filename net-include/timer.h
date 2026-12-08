@@ -31,11 +31,7 @@ namespace ne{
             std::unique_ptr<channel> ch_;
             itimerspec timer_setting;
 
-            //必须要有的
-            call_back overtiming;
-
-            //可有可无
-            //不能抛出异常
+            //上层传下来的function，本层handle内部调用（可为空，调用前判空）
             call_back uppercb;
 
         private:
@@ -52,15 +48,11 @@ namespace ne{
 
             int disable_timerfd_read();
 
-            bool set_default_overtiming();
-
             int set_timer(const itimerspec& its);
 
             int set_timer();
 
             bool set_uppercb(const call_back& op);
-
-            bool set_overtiming(const call_back& op);
 
             void close();
 

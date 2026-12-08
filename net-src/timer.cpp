@@ -10,6 +10,8 @@ namespace ne{
         timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
         ch_->set_fd(timerfd);
         memset(&timer_setting, 0, sizeof(itimerspec));
+        //构造函数绑定本层handle（读空timerfd后调用上层uppercb）
+        ch_->set_reading([this](){overtiming_handle();});
         //ch_->enable_read_event();
     }
 
@@ -20,6 +22,8 @@ namespace ne{
     timer::timer(bool run){
         ch_ = std::make_unique<channel>();
         memset(&timer_setting, 0, sizeof(itimerspec));
+        //构造函数绑定本层handle（读空timerfd后调用上层uppercb）
+        ch_->set_reading([this](){overtiming_handle();});
         if(!run){
             timerfd = -1;
             return;
@@ -66,11 +70,13 @@ namespace ne{
         return true;
     }
 
+    //完全回滚
+    //成功后可重复掉用，返回true
     bool timer::legalize_timerfd(){
         if(is_valid()) return true;
         timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
         if(timerfd == -1) return false;
-        
+        ch_->init();
         ch_->set_fd(timerfd);
         return true;
     }
@@ -87,16 +93,6 @@ namespace ne{
         return ch_->disable_read_event();
     }
 
-    bool timer::set_default_overtiming(){
-        auto op = [this](){overtiming_handle();};
-
-        if(!ch_->set_reading(op)) return false;
-
-        overtiming = op;
-
-        return true;
-    }
-
     //内部更新一定会成功，但是timerfd_settime
     int timer::set_timer(const itimerspec& its){
         timer_setting = its;
@@ -111,21 +107,11 @@ namespace ne{
         return call_back_copy(uppercb, op);
     }
 
-    bool timer::set_overtiming(const call_back& op){
-        call_back tmp = std::move(overtiming);
-        if(!call_back_copy(overtiming, op)){
-            overtiming = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_reading(overtiming);
-        if(!res) overtiming = std::move(tmp);
-        return res; 
-    }
-
     void timer::close(){
         ::close(timerfd);
         timerfd = -1;
-        ch_->channel_init();
+        //只重置fd/event等，保留构造函数绑定的function回调
+        ch_->init();
     }
 
     void timer::set_fd(){

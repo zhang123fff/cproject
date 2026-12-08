@@ -18,9 +18,9 @@
 
 namespace ne{
 
-    //刚创建时候，需要手动设置所有回调函数，和接收事件，是否block
-    //不然会抛出异常或者无效fd
-    class tcpconnection{
+    //刚创建时候，构造函数会绑定reading/writing本层handle；
+    //closing/error/pack_handling必须手动设置，不然会抛出异常或者无效fd
+    class tcpconnection : public std::enable_shared_from_this<tcpconnection>{
             using call_back = std::function<void()>;
             using pack_protocol = std::function<void(std::string&&, std::string&)>;
         private:
@@ -34,10 +34,11 @@ namespace ne{
             buffer input_buff;
 
             //必须要有的function，不会判断是否为空
-            call_back reading;
-            call_back writing;
             call_back closing;
             call_back error;
+            //reading没有上层回调：pack_handling充当数据通路；
+            //writing没有上层回调：写事件由writing_handle纯内部处理
+            //reading/writing的本层handle由构造函数绑定到channel
 
             //上层传递协议，处理pack,必须要有的function
             pack_protocol pack_handling;
@@ -88,27 +89,21 @@ namespace ne{
 
             int disable_socket_read();
 
-            void set_default_reading();
-
-            void set_default_writing();
-
-            void set_default_closing();
-
-            void set_default_error();
-
-            bool set_reading(const call_back& op);
-
             bool set_closing(const call_back& op);
 
             bool set_error(const call_back& op);
-
-            bool set_writing(const call_back& op);
 
             bool is_valid()const;
                 
             bool set_pack_handling(const pack_protocol& op);
 
             bool set_pack_handle_error(const call_back& op);
+
+            //把任务投递到所属eventloop的异步队列（任意线程可调用）
+            bool send_to_queue(const call_back& op);
+
+            //直接执行（只在所属eventloop线程内调用，不在时返回false）
+            bool send_in_loop(const call_back& op);
 
             //自动计算packsize
             bool overwrite_responce_into_output_buff(const std::string& data);

@@ -21,6 +21,7 @@ namespace ne{
             int fd_ = -1;
             uint32_t events_ = 0;
             uint32_t revents_ = 0;
+            size_t time_pos = SIZE_MAX;//超时机制
 
             eventloop* loop = nullptr;
 
@@ -36,6 +37,10 @@ namespace ne{
             int event_disable(uint32_t ev);
 
         public:
+            size_t get_time_pos()const;
+
+            void set_time_pos(size_t pos);
+
             void set_loop(eventloop* ptr);
 
             void set_fd(int fd);
@@ -85,6 +90,11 @@ namespace ne{
             bool belonging_to_eventloop()const;
 
             void channel_init();
+
+            //初始化fd、event、loop等，但保留已绑定的function回调
+            void init();
+
+            call_back get_closing_call_back();
 
         public:
             //channel(int fd, eventloop* ptr);

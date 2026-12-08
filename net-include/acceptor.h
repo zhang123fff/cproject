@@ -18,8 +18,8 @@
 
 namespace ne{
 
-    //刚创建时候，需要手动设置所有回调函数，和接收事件，是否block
-    //不然会抛出异常或者无效listenfd
+    //刚创建时候，构造函数会绑定reading本层handle；
+    //newconnection/closing/error必须手动设置，不然会抛出异常或者无效listenfd
     class acceptor{
             using call_back = std::function<void()>;
         private:
@@ -29,7 +29,6 @@ namespace ne{
             socket* sock_ = nullptr;
 
             //必须要有的function，不会判断是否为空
-            call_back reading;
             call_back closing;
             call_back error;
 
@@ -64,19 +63,12 @@ namespace ne{
 
             bool set_newconnection(const std::function<bool(socket*, channel*)>& op);
 
-            bool set_reading(const call_back& op);
-
             bool set_closing(const call_back& op);
 
             bool set_error(const call_back& op);
 
-            bool set_default_block_reading();
-
-            bool set_default_reading();
-
-            bool set_default_closing();
-
-            bool set_default_error();
+            //开始监听
+            int listen(int max);
 
             bool is_valid()const;
 

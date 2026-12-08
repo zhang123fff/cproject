@@ -12,7 +12,8 @@ namespace ne{
     time_wheel_timer::time_wheel_timer(size_t s_num)
         : s_num(s_num), 
         tw_(1, s_num){
-        
+        //构造函数绑定本层handle到timer
+        tim_.set_uppercb([this](){overtiming_handle();});
         
     }
 
@@ -20,11 +21,18 @@ namespace ne{
         : s_num(s_num), 
         tw_(1, s_num),
         tim_(run){
-
+        //构造函数绑定本层handle到timer
+        tim_.set_uppercb([this](){overtiming_handle();});
     }
 
     time_wheel_timer::~time_wheel_timer(){
         
+    }
+
+    //本层handle：每次timerfd超时，tick时间轮，再调用上层uppercb
+    void time_wheel_timer::overtiming_handle(){
+        tw_.tick();
+        if(uppercb) uppercb();
     }
 
     size_t time_wheel_timer::get_cur_idx() const{
@@ -54,8 +62,8 @@ namespace ne{
         return set_timer();
     }
 
-    bool time_wheel_timer::add_task(const call_back& op){
-        return tw_.add_task(op);
+    bool time_wheel_timer::add_task(const call_back& op, size_t& id){
+        return tw_.add_task(op, id);
     }
 
     bool time_wheel_timer::delete_task(size_t id){
@@ -83,20 +91,17 @@ namespace ne{
         return tim_.disable_timerfd_read();
     }
 
-    bool time_wheel_timer::set_default_overtiming(){
-        return tim_.set_default_overtiming();
-    }
-
     bool time_wheel_timer::set_uppercb(const call_back& op){
-        return tim_.set_uppercb(op);
-    }
-
-    bool time_wheel_timer::set_default_uppercb(){
-        return tim_.set_uppercb([this](){tw_.tick();});
-    }
-
-    bool time_wheel_timer::set_overtiming(const call_back& op){
-        return tim_.set_overtiming(op);
+        call_back tmp = std::move(uppercb);
+        try{
+            uppercb = op;
+        }
+        catch(std::exception& ex){
+            //错误输出
+            uppercb = std::move(tmp);
+            return false;
+        }
+        return true;
     }
 
 }

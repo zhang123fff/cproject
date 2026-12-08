@@ -1,4 +1,5 @@
 #include"../net-include/tcpconnection.h"
+#include"../net-include/eventloop.h"
 
 namespace ne{
 
@@ -12,6 +13,12 @@ namespace ne{
 
         sock_ = sock;
         ch_ = ch;
+
+        //构造函数一次性绑定本层handle到channel（之后set_*只改function成员，不重绑channel）
+        ch_->set_reading([this](){reading_handle();});
+        ch_->set_writing([this](){writing_handle();});
+        ch_->set_closing([this](){closing_handle();});
+        ch_->set_error([this](){error_handle();});
     }
 
     //       可能会抛出异常(bad_alloc，invalid_argument)
@@ -27,7 +34,11 @@ namespace ne{
 
         //不会失败
         ch_->enable_read_event();
-
+        //构造函数一次性绑定本层handle到channel（之后set_*只改function成员，不重绑channel）
+        ch_->set_reading([this](){reading_handle();});
+        ch_->set_writing([this](){writing_handle();});
+        ch_->set_closing([this](){closing_handle();});
+        ch_->set_error([this](){error_handle();});
     }
 
     tcpconnection::~tcpconnection(){
@@ -35,49 +46,14 @@ namespace ne{
         delete sock_;
     }
 
-    bool tcpconnection::set_reading(const call_back& op){
-        call_back tmp = std::move(reading);
-        if(!call_back_copy(reading, op)){
-            reading = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_reading(reading);
-        if(!res) reading = std::move(tmp);
-        return res; 
-
-    }
-
     bool tcpconnection::set_closing(const call_back& op){
-        call_back tmp = std::move(closing);
-        if(!call_back_copy(closing, op)){
-            closing = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_closing(closing);
-        if(!res) closing = std::move(tmp);
-        return res; 
+        //只改function成员；channel已在构造函数绑定本层handle
+        return call_back_copy(closing, op);
     }
 
     bool tcpconnection::set_error(const call_back& op){
-        call_back tmp = std::move(error);
-        if(!call_back_copy(error, op)){
-            error = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_error(error);
-        if(!res) error = std::move(tmp);
-        return res; 
-    }
-
-    bool tcpconnection::set_writing(const call_back& op){
-        call_back tmp = std::move(writing);
-        if(!call_back_copy(writing, op)){
-            writing = std::move(tmp);
-            return false;
-        }
-        bool res = ch_->set_writing(writing);
-        if(!res) writing = std::move(tmp);
-        return res; 
+        //只改function成员；channel已在构造函数绑定本层handle
+        return call_back_copy(error, op);
     }
 
     bool tcpconnection::is_valid()const{
@@ -123,19 +99,33 @@ namespace ne{
 
     void tcpconnection::closing_handle(){
         int fd = sock_->get_fd();
-        ch_->detach_from_eventloop_and_discard_this_channel();
+        //先摘eventloop（epoll/map/超时任务），再关socket，最后通知上层
+        ch_->detach_from_eventloop();
         sock_->close();
         //输出关闭信息
         //补上更详细的输出信息
-        fprintf(stdout, "客户socket(fd: %d)已关闭", fd);
+        fprintf(stdout, "客户socket(fd: %d)已关闭\n", fd);
+        //调用上层closing（必须设置，不判空）
+        //注意：上层tcpserver清理cons_时可能析构本对象，
+        //closing()必须是最后一句，之后不能再访问任何成员
+        closing();
     }
 
     void tcpconnection::error_handle(){
+        //获取并输出错误信息
         int res = 0;
         if(sock_->get_socket_error(res) == 0) fprintf(stderr, "socket-error : %d\n", res);
         else fprintf(stderr, "socket-error获取失败\n");
 
-        closing_handle();
+        //本层清理：先摘eventloop，再关socket
+        int fd = sock_->get_fd();
+        ch_->detach_from_eventloop();
+        sock_->close();
+        fprintf(stdout, "客户socket(fd: %d)已关闭\n", fd);
+
+        //调用上层error（必须设置，不判空）
+        //注意：上层tcpserver清理cons_时可能析构本对象，error()必须是最后一句
+        error();
     }
 
     //暂时无内容
@@ -197,8 +187,9 @@ namespace ne{
             tmp.clear();
             if(!input_buff.get_stage()){
                 //预留空间，防止之后失败，数据丢失
-                if(!input_buff.reserve(input_buff.get_head_size() + 1))
+                if(!input_buff.reserve(input_buff.get_head_size() + 1)){
                     return;
+                }
 
                 res = sock_->recv_all(tmp, input_buff.get_bytes_remaining());
                 if(res <= 0) return;
@@ -312,26 +303,6 @@ namespace ne{
         return true;
     }
 
-    //不会抛出异常
-    void tcpconnection::set_default_reading(){
-        reading = [this](){reading_handle();};
-    }
-
-    //不会抛出异常
-    void tcpconnection::set_default_writing(){
-        writing = [this](){writing_handle();};
-    }
-
-    //不会抛出异常
-    void tcpconnection::set_default_closing(){
-        closing = [this](){closing_handle();};
-    }
-
-    //不会抛出异常
-    void tcpconnection::set_default_error(){
-        error = [this](){error_handle();};
-    }
-
     //buff为空时候调用不出错
     void tcpconnection::writing_handle(){
         std::string meg;
@@ -414,7 +385,7 @@ namespace ne{
         if(fd == -1 || sock_->is_valid()) return false;
         sock_->set_fd(fd);
 
-        ch_->channel_init();
+        ch_->init();
         //ch_的event等用户负责改
         ch_->set_fd(fd);
         return true;
@@ -426,8 +397,37 @@ namespace ne{
 
         delete sock_;
         sock_ = sock;
-        ch_->channel_init();
+        ch_->init();
         ch_->set_fd(sock_->get_fd());
+        return true;
+    }
+
+    //把任务投递到所属eventloop的异步队列（任意线程可调用）
+    bool tcpconnection::send_to_queue(const call_back& op){
+        if(!op || !ch_) return false;
+        eventloop* lo = ch_->get_loop();
+        if(!lo) return false;
+        return lo->enqueue(op);
+    }
+
+    //直接执行（不在所属eventloop线程时返回false，不投递）
+    bool tcpconnection::send_in_loop(const call_back& op){
+        if(!op || !ch_) return false;
+        eventloop* lo = ch_->get_loop();
+        if(!lo) return false;
+        if(!lo->is_in_loop()) return false;
+        try{
+            op();
+        }
+        catch(std::exception& ex){
+            fprintf(stderr, "tcpconnection::send_in_loop : 任务抛出异常\n");
+            fprintf(stderr, "%s\n", ex.what());
+            return false;
+        }
+        catch(...){
+            fprintf(stderr, "tcpconnection::send_in_loop : 任务抛出非标准异常\n");
+            return false;
+        }
         return true;
     }
 

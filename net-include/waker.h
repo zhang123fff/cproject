@@ -29,11 +29,7 @@ namespace ne{
             int wakeupfd;
             std::unique_ptr<channel> ch_;
 
-            //必须要有的
-            call_back wakingup;
-
-            //可有可无
-            //不能抛出异常
+            //上层传下来的function，本层handle内部调用（可为空，调用前判空）
             call_back uppercb;
 
         private:
@@ -52,11 +48,7 @@ namespace ne{
 
             int wakeup();
 
-            bool set_default_wakingup();
-
             bool set_uppercb(const call_back& op);
-
-            bool set_wakingup(const call_back& op);
 
             void close();
 

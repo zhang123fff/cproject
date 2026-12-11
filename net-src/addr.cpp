@@ -43,7 +43,9 @@ namespace ne{
         
         addrinfo* res = nullptr;
         
-        std::string port_str = std::to_string(port_);
+        //用snprintf构造端口串，避免std::to_string抛异常（本函数声明为noexcept）
+        char port_str[8];
+        snprintf(port_str, sizeof(port_str), "%u", static_cast<unsigned>(port_));
 
         //过滤器
         addrinfo hint;
@@ -51,7 +53,7 @@ namespace ne{
         hint.ai_family = fa_;
         hint.ai_socktype = po_;
 
-        if(getaddrinfo(ip_.c_str(), port_str.c_str(), &hint, &res) == 0){
+        if(getaddrinfo(ip_.c_str(), port_str, &hint, &res) == 0){
             sockaddr* tmp = (sockaddr*)malloc(res->ai_addrlen);
             if(tmp == nullptr) {
                 freeaddrinfo(res);

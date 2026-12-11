@@ -55,7 +55,7 @@ namespace ne{
         try{
             //0号是主loop（acceptor），1..thread_num是子loop
             for(size_t i = 0; i <= thread_num; ++i){
-                loops[i] = std::make_shared<eventloop>(eventloop::init_state::start_event_svc);
+                loops[i] = std::make_shared<eventloop>(eventloop::init_state::start_async_svc);
             }
             tmp = new socket(ad_);   //按构造时指定的地址bind
             acc_ = std::make_unique<acceptor>(tmp);
@@ -95,7 +95,7 @@ namespace ne{
         try{
             if(loops.empty()){
                 for(size_t i = 0; i <= thread_num; ++i){
-                    loops[i] = std::make_shared<eventloop>(eventloop::init_state::start_event_svc);
+                    loops[i] = std::make_shared<eventloop>(eventloop::init_state::start_async_svc);
                 }
             }
             if(!acc_){
@@ -260,13 +260,30 @@ namespace ne{
         con->set_pack_handling(pack_handling);
         con->set_pack_handle_error(pack_handle_error);
 
-        {
+        try{
             std::lock_guard<std::mutex> lk(conn_mtx_);
             cons_.emplace(sock->get_fd(), con);
         }
-        //加入主事件循环（主从分发后续再做）
-        if(ch->add_to_eventloop(loops[0].get()) == -1){
-            fprintf(stderr, "tcpserver::newconnection_handle : add_to_eventloop失败\n");
+        catch(std::exception& ex){
+            //emplace失败时map未变（强异常保证）；所有权已转给tcpconnection，
+            //这里不能返回false（否则acceptor会二次释放），让con析构自动释放sock/ch
+            fprintf(stderr, "tcpserver::newconnection_handle : cons_插入失败\n");
+            fprintf(stderr, "%s\n", ex.what());
+            return true;
+        }
+        //选一个服务连接的子loop：0号是acceptor专用，连接分到1..thread_num轮询
+        //thread_num==0时没有子loop，只能放0号
+        size_t idx = 0;
+        if(thread_num > 0){
+            idx = 1 + (next_loop_.fetch_add(1, std::memory_order_relaxed) % thread_num);
+        }
+        eventloop* target = loops[(int)idx].get();
+        //投递到目标loop的待加入队列并唤醒（由目标loop线程统一加入epoll）
+        if(!target->add_pending_connection(con)){
+            fprintf(stderr, "tcpserver::newconnection_handle : 连接投递到eventloop失败\n");
+            //投递失败：从表里摘掉，函数末尾con析构（acceptor仍认为成功，避免二次释放）
+            std::lock_guard<std::mutex> lk(conn_mtx_);
+            cons_.erase(sock->get_fd());
         }
         return true;
     }

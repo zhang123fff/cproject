@@ -99,6 +99,42 @@ namespace con{
                 rec.clear();
                 rec.swap(que_);
             }
+
+            //批量入队（一次加锁；失败回滚本次已加入的部分）
+            bool push_all(const std::vector<T>& vals){
+                std::lock_guard<std::mutex> locker(mtx_);
+                size_t old = que_.size();
+                try{
+                    for(auto& v : vals) que_.push_back(v);
+                }
+                catch(std::exception& ex){
+                    //回滚：只弹出本次加入的部分
+                    while(que_.size() > old) que_.pop_back();
+                    fprintf(stderr, "global_lock_queue::push_all : push_back抛出异常\n");
+                    fprintf(stderr, "%s\n", ex.what());
+                    return false;
+                }
+                return true;
+            }
+
+            //把rec整体放回队列（处理失败重试用）
+            //队列为空时是纯swap：不搬移元素、不扩容、不会失败
+            //并发有新入队时追加到队尾（push_back内部catch，不会抛到调用者）
+            void put_back(std::deque<T>& rec){
+                std::lock_guard<std::mutex> locker(mtx_);
+                if(que_.empty()){
+                    que_.swap(rec);
+                    return;
+                }
+                try{
+                    for(auto& v : rec) que_.push_back(std::move(v));
+                }
+                catch(std::exception& ex){
+                    fprintf(stderr, "global_lock_queue::put_back : push_back抛出异常\n");
+                    fprintf(stderr, "%s\n", ex.what());
+                }
+                rec.clear();
+            }
     };
 
 }

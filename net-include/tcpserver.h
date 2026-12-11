@@ -36,6 +36,7 @@ namespace ne{
         private:
             std::atomic<server_state> state;
             size_t thread_num;
+            std::atomic<size_t> next_loop_{0};   //子loop轮询下标
             const addr ad_;          //监听地址（ip+port+family+proto）
             std::unique_ptr<acceptor> acc_;
             std::mutex conn_mtx_;    //保护cons_

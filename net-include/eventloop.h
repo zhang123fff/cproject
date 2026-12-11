@@ -23,6 +23,7 @@
 
 namespace ne{
     class channel;
+    class tcpconnection;
 
     /*
         eventloop的状态
@@ -53,6 +54,8 @@ namespace ne{
             epoll ep;
             std::map<int, channel*> map;
             std::unique_ptr<con::global_lock_queue<call_back>> con_;
+            //待加入本loop的连接（跨线程投递，异步服务启动时创建）
+            std::unique_ptr<con::global_lock_queue<std::shared_ptr<tcpconnection>>> pending_;
             std::atomic<pid_t> loop_thread = -1;
 
             //一定要指向有效空间，可选择fd是否有效
@@ -86,6 +89,9 @@ namespace ne{
 
             bool legalize_con(std::unique_ptr<con::global_lock_queue<call_back>>&& con);
 
+            //创建待加入连接队列（属于异步服务：异步服务启动时创建）
+            bool legalize_pending();
+
             bool init_con();
 
             //bool time_wheel_timer_initialize();
@@ -103,6 +109,8 @@ namespace ne{
             bool is_time_wheel_timer_valid()const;
 
             bool is_con_valid()const;
+
+            bool is_pending_valid()const;
 
             int add_epoll();
 
@@ -133,6 +141,12 @@ namespace ne{
 
             //把任务放入异步队列并唤醒loop（任意线程可调用）
             bool enqueue(const call_back& op);
+
+            //把连接投递到本loop（任意线程可调用；由loop线程在waker回调里加入epoll）
+            bool add_pending_connection(const std::shared_ptr<tcpconnection>& con);
+
+            //批量投递连接（全部入队后只唤醒一次）
+            bool add_pending_connections(const std::vector<std::shared_ptr<tcpconnection>>& cons);
 
             int remove_channel(int fd);
 

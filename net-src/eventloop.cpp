@@ -1,5 +1,6 @@
 #include"../net-include/eventloop.h"
 #include"../net-include/channel.h"
+#include"../net-include/tcpconnection.h"
 #include<sys/syscall.h>
 
 namespace ne{
@@ -7,13 +8,18 @@ namespace ne{
     //参数设置错误，抛出异常会返回false
     //while循环完成则返回true，包括0次循环
     bool eventloop::loop(){
+        //进入前清掉上一轮遗留的pid，避免残留
+        loop_thread_pid.store(-1, std::memory_order_release);
         if(!ep.is_valid() || epoll_wait_size == 0) return false;
         //记录loop线程pid，供is_in_loop判断；获取失败直接返回
         pid_t pid = static_cast<pid_t>(syscall(SYS_gettid));
         if(pid == -1) return false;
         loop_thread_pid.store(pid, std::memory_order_release);
         //超时服务已启动则武装timerfd（start()内部就是set_timer），失败直接返回
-        if(is_connection_timeout_service_running() && tim_->start() == -1) return false;
+        if(is_connection_timeout_service_running() && tim_->start() == -1){
+            loop_thread_pid.store(-1, std::memory_order_release);
+            return false;
+        }
         //启动loop
         set_looping(true);
         std::unique_ptr<epoll_event[]> evs;
@@ -24,6 +30,7 @@ namespace ne{
         }
         catch(std::exception& ex){
             //补充错误输出
+            loop_thread_pid.store(-1, std::memory_order_release);
             return false;
         }
         int res = 0;
@@ -54,6 +61,7 @@ namespace ne{
                 //EINTR可恢复；其它错误无法恢复，直接退出
                 if(errno == EINTR) continue;
                 fprintf(stderr, "eventloop::loop : epoll_wait失败, errno=%d\n", errno);
+                loop_thread_pid.store(-1, std::memory_order_release);
                 return false;
             }
             else if(res == 0){
@@ -61,6 +69,8 @@ namespace ne{
                 continue;
             }
         }
+        //退出loop，恢复为未运行
+        loop_thread_pid.store(-1, std::memory_order_release);
         return true;
     }
 
@@ -186,6 +196,51 @@ namespace ne{
             fprintf(stderr, "eventloop::enqueue : wakeup失败\n");
         }
         return true;
+    }
+
+    //把单个连接投递到本loop（任意线程可调用；不抛异常）
+    //失败=未入队（不会留下半个），成功后才唤醒
+    bool eventloop::add_pending_connection(const std::shared_ptr<tcpconnection>& con){
+        try{
+            if(!con || !pending_) return false;
+            if(!pending_->push(con)) return false;
+            //唤醒loop执行加入epoll；唤醒失败不影响连接已在队列中
+            if(wa_ && wa_->is_valid() && wa_->wakeup() == -1){
+                fprintf(stderr, "eventloop::add_pending_connection : wakeup失败\n");
+            }
+            return true;
+        }
+        catch(std::exception& ex){
+            fprintf(stderr, "eventloop::add_pending_connection : 抛出异常\n");
+            fprintf(stderr, "%s\n", ex.what());
+            return false;
+        }
+        catch(...){
+            fprintf(stderr, "eventloop::add_pending_connection : 抛出非标准异常\n");
+            return false;
+        }
+    }
+
+    //批量投递连接（任意线程可调用；不抛异常）
+    //push_all一次加锁整批加入，失败会回滚本次已加入的部分，再唤醒一次
+    bool eventloop::add_pending_connections(const std::vector<std::shared_ptr<tcpconnection>>& cons){
+        try{
+            if(!pending_ || cons.empty()) return false;
+            if(!pending_->push_all(cons)) return false;
+            if(wa_ && wa_->is_valid() && wa_->wakeup() == -1){
+                fprintf(stderr, "eventloop::add_pending_connections : wakeup失败\n");
+            }
+            return true;
+        }
+        catch(std::exception& ex){
+            fprintf(stderr, "eventloop::add_pending_connections : 抛出异常\n");
+            fprintf(stderr, "%s\n", ex.what());
+            return false;
+        }
+        catch(...){
+            fprintf(stderr, "eventloop::add_pending_connections : 抛出非标准异常\n");
+            return false;
+        }
     }
 
     eventloop::eventloop()
@@ -345,8 +400,26 @@ namespace ne{
         return true;
     }
 
+    //创建待加入连接队列（属于异步服务）
+    bool eventloop::legalize_pending(){
+        if(pending_) return true;
+        try{
+            pending_ = std::make_unique<con::global_lock_queue<std::shared_ptr<tcpconnection>>>();
+        }
+        catch(std::exception& ex){
+            fprintf(stderr, "eventloop::legalize_pending : 创建队列抛出异常\n");
+            fprintf(stderr, "%s\n", ex.what());
+            return false;
+        }
+        return true;
+    }
+
     bool eventloop::is_con_valid()const{
         return con_ != nullptr;
+    }
+
+    bool eventloop::is_pending_valid()const{
+        return pending_ != nullptr;
     }
 
     bool eventloop::init_con(){
@@ -358,7 +431,11 @@ namespace ne{
     //返回false代表存在未成功的操作，但不回滚，需要重新调用该函数
     //返回true代表全部成功
     bool eventloop::start_async_info_delivery_service(std::unique_ptr<con::global_lock_queue<call_back>>&& con){
+        //已在运行则直接返回true（幂等）
+        if(is_async_info_delivery_service_running()) return true;
         if(!legalize_con(std::move(con)) || !legalize_waker()) return false;
+        //待加入连接队列与异步服务同生命周期：服务启动时创建
+        if(!legalize_pending()) return false;
         if(!init_con() || !init_waker()) return false;
         if(add_waker_channel() != 0) return false;  
         async_service_running.store(true, std::memory_order_release);     
@@ -369,6 +446,8 @@ namespace ne{
     //返回false代表存在未成功的操作，但不回滚，需要重新调用该函数
     //返回true代表全部成功
     bool eventloop::start_connection_timeout_service(){
+        //已在运行则直接返回true（幂等）
+        if(is_connection_timeout_service_running()) return true;
         if(!legalize_time_wheel_timer()) return false;
         if(!init_time_wheel_timer()) return false;
         if(add_time_wheel_timer_channel() != 0) return false;
@@ -377,6 +456,39 @@ namespace ne{
     }
 
     void eventloop::waker_uppercb_handle(){
+        //先处理跨线程投递进来的连接：全部取出，逐个加入本loop
+        if(pending_){
+            std::deque<std::shared_ptr<tcpconnection>> cons;
+            pending_->take_all(cons);
+            size_t keep = 0;
+            for(size_t i = 0; i < cons.size(); ++i){
+                auto& con = cons[i];
+                bool handled = false;
+                if(!con || !con->is_valid()){
+                    //无效连接直接丢弃（视作已处理）
+                    handled = true;
+                }
+                else{
+                    channel* ch = con->get_channel();
+                    if(!ch || ch->get_loop()){
+                        //channel无效或已经在某个loop里，不再重复添加
+                        handled = true;
+                    }
+                    else if(add_channel(con->get_fd(), ch) == 0){
+                        handled = true;
+                    }
+                }
+                if(!handled){
+                    //失败项前移保留，最后统一放回队列
+                    if(keep != i) cons[keep] = std::move(con);
+                    ++keep;
+                }
+            }
+            //收缩只销毁尾部、不分配；放回用swap，不会失败
+            cons.resize(keep);
+            if(!cons.empty()) pending_->put_back(cons);
+        }
+        //再执行异步队列里的任务
         if(!con_) return;
         std::deque<call_back> rec;
         con_->take_all(rec);
